@@ -6666,8 +6666,7 @@ func (c *IMClient) addOutboundURLPreview(eventID id.EventID, roomID id.RoomID, b
 	}
 	editContent.SetEdit(eventID)
 
-	wrappedContent := &event.Content{Parsed: editContent}
-	_, err := intent.SendMessage(ctx, roomID, event.EventMessage, wrappedContent, nil)
+	_, err := intent.SendMessage(ctx, roomID, event.EventMessage, systemEditContent(editContent), nil)
 	if err != nil {
 		log.Warn().Err(err).Msg("Failed to send outbound URL preview edit")
 	} else {
@@ -6744,13 +6743,16 @@ func (c *IMClient) sendImageFixEdit(ctx context.Context, msg *bridgev2.MatrixMes
 	}
 }
 
-// systemEditContent wraps an edit the bridge makes on the user's behalf (an
-// image fix, a caption split) so clients don't label the message "(edited)":
-// the user never edited it.
+// dontRenderEditedKey marks an edit the bridge made on its own, so clients
+// don't label the message "(edited)": no person edited it.
+const dontRenderEditedKey = "com.beeper.dont_render_edited"
+
+// systemEditContent wraps an edit the bridge sends on its own (an image fix,
+// a caption split, a link preview) with dontRenderEditedKey.
 func systemEditContent(content *event.MessageEventContent) *event.Content {
 	return &event.Content{
 		Parsed: content,
-		Raw:    map[string]any{"com.beeper.dont_render_edited": true},
+		Raw:    map[string]any{dontRenderEditedKey: true},
 	}
 }
 

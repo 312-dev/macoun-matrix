@@ -298,6 +298,8 @@ func (r *attachmentRetrier) deliverAsEdit(ctx context.Context, row *pendingAttac
 					Type:    main.Type,
 					Content: main.Content,
 					Extra:   main.Extra,
+					// The bridge, not the sender, replaced the placeholder.
+					TopLevelExtra: map[string]any{dontRenderEditedKey: true},
 				}},
 			}, nil
 		},
