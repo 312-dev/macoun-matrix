@@ -6679,27 +6679,40 @@ func (c *IMClient) addOutboundURLPreview(eventID id.EventID, roomID id.RoomID, b
 // original event so all Beeper clients (desktop, Android, etc.) see the
 // image with the right format, MIME type, and dimensions.
 func (c *IMClient) fixOutboundImage(msg *bridgev2.MatrixMessage, data []byte, mimeType, fileName string, width, height int) {
+	ctx := c.imageFixContext(msg)
+	if media := c.uploadFixedImage(ctx, data, mimeType, fileName, width, height); media != nil {
+		c.sendImageFixEdit(ctx, msg, media)
+	}
+}
+
+// imageFixContext is the background context the outbound image fix runs in,
+// logging as component image_fix for the event it fixes.
+func (c *IMClient) imageFixContext(msg *bridgev2.MatrixMessage) context.Context {
 	log := c.UserLogin.Log.With().
 		Str("component", "image_fix").
 		Stringer("event_id", msg.Event.ID).
 		Logger()
-	ctx := log.WithContext(context.Background())
+	return log.WithContext(context.Background())
+}
 
+// uploadFixedImage uploads the image as it was sent to iMessage and returns
+// the m.image content that shows it, or nil if it could not be uploaded.
+func (c *IMClient) uploadFixedImage(ctx context.Context, data []byte, mimeType, fileName string, width, height int) *event.MessageEventContent {
+	log := zerolog.Ctx(ctx)
 	intent := c.UserLogin.User.DoublePuppet(ctx)
 	if intent == nil {
 		log.Debug().Msg("No double puppet available, skipping outbound image fix")
-		return
+		return nil
 	}
-
 	url, encFile, err := intent.UploadMedia(ctx, "", data, fileName, mimeType)
 	if err != nil {
 		log.Warn().Err(err).Msg("Failed to upload corrected image")
-		return
+		return nil
 	}
-
-	editContent := &event.MessageEventContent{
-		MsgType: event.MsgImage,
-		Body:    fileName,
+	media := &event.MessageEventContent{
+		MsgType:  event.MsgImage,
+		Body:     fileName,
+		FileName: fileName,
 		Info: &event.FileInfo{
 			MimeType: mimeType,
 			Size:     len(data),
@@ -6708,18 +6721,48 @@ func (c *IMClient) fixOutboundImage(msg *bridgev2.MatrixMessage, data []byte, mi
 		},
 	}
 	if encFile != nil {
-		editContent.File = encFile
+		media.File = encFile
 	} else {
-		editContent.URL = url
+		media.URL = url
 	}
-	editContent.SetEdit(msg.Event.ID)
+	return media
+}
 
-	wrappedContent := &event.Content{Parsed: editContent}
-	_, err = intent.SendMessage(ctx, msg.Portal.MXID, event.EventMessage, wrappedContent, nil)
+// sendImageFixEdit edits the original event to show the corrected image.
+func (c *IMClient) sendImageFixEdit(ctx context.Context, msg *bridgev2.MatrixMessage, media *event.MessageEventContent) {
+	log := zerolog.Ctx(ctx)
+	intent := c.UserLogin.User.DoublePuppet(ctx)
+	if intent == nil {
+		return
+	}
+	media.SetEdit(msg.Event.ID)
+	_, err := intent.SendMessage(ctx, msg.Portal.MXID, event.EventMessage, systemEditContent(media), nil)
 	if err != nil {
 		log.Warn().Err(err).Msg("Failed to edit outbound image event")
 	} else {
-		log.Debug().Str("mime", mimeType).Int("size", len(data)).Msg("Fixed outbound image on Matrix")
+		log.Debug().Str("mime", media.Info.MimeType).Int("size", media.Info.Size).Msg("Fixed outbound image on Matrix")
+	}
+}
+
+// systemEditContent wraps an edit the bridge makes on the user's behalf (an
+// image fix, a caption split) so clients don't label the message "(edited)":
+// the user never edited it.
+func systemEditContent(content *event.MessageEventContent) *event.Content {
+	return &event.Content{
+		Parsed: content,
+		Raw:    map[string]any{"com.beeper.dont_render_edited": true},
+	}
+}
+
+// awaitFixedImage waits a bounded time for an image fix upload started
+// before the send. A nil result (upload failed, or slower than the wait)
+// leaves the caller with the original media.
+func awaitFixedImage(ch <-chan *event.MessageEventContent) *event.MessageEventContent {
+	select {
+	case media := <-ch:
+		return media
+	case <-time.After(15 * time.Second):
+		return nil
 	}
 }
 
@@ -6753,7 +6796,13 @@ func (c *IMClient) handleMatrixFile(ctx context.Context, msg *bridgev2.MatrixMes
 
 	// Process outbound images: detect actual format, convert non-JPEG to JPEG,
 	// correct MIME type, and edit the Matrix event so all clients see it right.
+	// With a caption, the caption split below edits the same event, and two
+	// edits from separate goroutines would race, the later one winning with
+	// stale media. So then the fix only uploads, and hands its media to the
+	// caption split's edit through fixedImage.
 	var matrixEdited bool
+	var fixedImage chan *event.MessageEventContent
+	hasCaption := msg.Content.FileName != "" && msg.Content.Body != "" && msg.Content.Body != msg.Content.FileName
 	if looksLikeImage(data) {
 		origMime := mimeType
 		if mimeType == "image/gif" {
@@ -6777,7 +6826,17 @@ func (c *IMClient) handleMatrixFile(ctx context.Context, msg *bridgev2.MatrixMes
 			// Edit the Matrix event with corrected image so other Beeper clients see it right
 			if mimeType != origMime {
 				b := img.Bounds()
-				go c.fixOutboundImage(msg, data, mimeType, fileName, b.Dx(), b.Dy())
+				if hasCaption {
+					fixedImage = make(chan *event.MessageEventContent, 1)
+					// The channel is a parameter, not the variable: the caption
+					// split sets fixedImage to nil once it stops waiting. It is
+					// buffered, so a send after that wait gave up never blocks.
+					go func(out chan<- *event.MessageEventContent, data []byte, mimeType, fileName string, w, h int) {
+						out <- c.uploadFixedImage(c.imageFixContext(msg), data, mimeType, fileName, w, h)
+					}(fixedImage, data, mimeType, fileName, b.Dx(), b.Dy())
+				} else {
+					go c.fixOutboundImage(msg, data, mimeType, fileName, b.Dx(), b.Dy())
+				}
 				matrixEdited = true
 			}
 		} else {
@@ -6832,7 +6891,7 @@ func (c *IMClient) handleMatrixFile(ctx context.Context, msg *bridgev2.MatrixMes
 	textUUID := ""
 	textMXID := id.EventID("")
 	siblingUUID := ""
-	if msg.Content.FileName != "" && msg.Content.Body != "" && msg.Content.Body != msg.Content.FileName {
+	if hasCaption {
 		tUUID, textErr := c.client.SendMessage(conv, msg.Content.Body, nil, c.handle, nil, nil, nil)
 		if textErr != nil {
 			zerolog.Ctx(ctx).Warn().Err(textErr).Str("attachment_uuid", uuid).Msg("Failed to send caption as follow-up text; attachment was delivered")
@@ -6860,7 +6919,9 @@ func (c *IMClient) handleMatrixFile(ctx context.Context, msg *bridgev2.MatrixMes
 					zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to bridge caption as standalone Matrix text event")
 				} else if resp != nil {
 					textMXID = resp.EventID
-					// Edit the original m.image to drop the caption body so it doesn't render twice.
+					// Edit the original m.image to drop the caption body so it
+					// doesn't render twice. When the image was converted for
+					// iMessage, this one edit also carries the converted image.
 					editContent := &event.MessageEventContent{
 						MsgType:  event.MsgImage,
 						Body:     msg.Content.FileName,
@@ -6869,13 +6930,30 @@ func (c *IMClient) handleMatrixFile(ctx context.Context, msg *bridgev2.MatrixMes
 						URL:      msg.Content.URL,
 						File:     msg.Content.File,
 					}
+					if fixedImage != nil {
+						if fixed := awaitFixedImage(fixedImage); fixed != nil {
+							editContent = fixed
+						}
+						fixedImage = nil
+					}
 					editContent.SetEdit(msg.Event.ID)
-					if _, err := dp.SendMessage(ctx, msg.Portal.MXID, event.EventMessage, &event.Content{Parsed: editContent}, nil); err != nil {
+					if _, err := dp.SendMessage(ctx, msg.Portal.MXID, event.EventMessage, systemEditContent(editContent), nil); err != nil {
 						zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to clear caption from original m.image event")
 					}
 				}
 			}
 		}
+	}
+
+	// The caption split made no edit (its send failed, or no double puppet), so
+	// the image fix still owes the event its own edit.
+	if fixedImage != nil {
+		go func(ch <-chan *event.MessageEventContent) {
+			fixCtx := c.imageFixContext(msg)
+			if media := awaitFixedImage(ch); media != nil {
+				c.sendImageFixEdit(fixCtx, msg, media)
+			}
+		}(fixedImage)
 	}
 
 	// If we bridged the caption as its own m.text Matrix event, the attachment
