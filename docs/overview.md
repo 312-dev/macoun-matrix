@@ -86,6 +86,12 @@ room), a message must not put content into or re-create a chat the user
 deleted, and a chat without a room gets its room and history from the portal
 pass first. Typing notifications are never held.
 
+A held message is not only in memory: it is written to the
+`macoun_inbound_journal` table when it arrives and deleted once it has been
+handed to its handler, so a restart during the hold replays it on the next
+start instead of losing it. Apple does not deliver a message twice, and with
+Messages in iCloud off CloudKit has no copy to fall back on.
+
 The startup pass, in order:
 
 1. Attachment zone. The bridge keeps an encrypted index of the zone
