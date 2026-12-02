@@ -38,6 +38,10 @@
 * Fixed a startup CloudKit sync that never returns holding incoming messages
   until a restart. On an install that has synced before, they flow again
   after 10 minutes.
+* Fixed an image converted for iMessage and sent with a caption showing the
+  original image again on Matrix.
+* Fixed messages labelled (edited) when only the bridge changed them: a
+  converted image, a split caption, a link preview or a late attachment.
 
 # v0.1.0 (2026-11-26)
 
