@@ -66,7 +66,7 @@ the relay. These do:
 
 | Event | How often | If the Mac is unreachable |
 |---|---|---|
-| Bridge start: CloudKit bootstrap | Every start, plus a few passes in the next 20 minutes | Bootstrap retries every minute. On an install that has synced before, macoun opens the message gate after 3 failed attempts, so messages flow and new rooms are created; bootstrap keeps retrying in the background. A fresh install waits. |
+| Bridge start: CloudKit bootstrap | Every start, plus a few passes in the next 20 minutes | Bootstrap retries every minute. On an install that has synced before, macoun opens the message gate after 3 failed attempts, or when the bootstrap is still running after 10 minutes (a stuck CloudKit call counts), so messages flow and new rooms are created; bootstrap keeps retrying in the background. A fresh install waits. |
 | Apple ID token (PET) refresh | About 7 times a day | Logged at warn and retried on the next tick. iCloud features degrade after about a day without a refresh. |
 | StatusKit (presence) pass | About every 4 hours | Presence updates pause and retry. |
 | MobileMe delegate refresh | Weekly | CloudKit and contacts calls fail until the next successful refresh. |
@@ -103,6 +103,10 @@ The startup pass, in order:
    chats that are deleted, have no room yet, or have CloudKit history waiting
    are held until this pass and its backfills finish, as upstream holds every
    message.
+
+If steps 1 and 2 have not finished 10 minutes after the start, an install
+that has synced before stops holding messages, as it does after 3 failed
+attempts (see the table above).
 
 On an install that has synced before, steps 1 to 3 are a handful of CloudKit
 requests. The first start with a build that has the index and the recycle-bin
