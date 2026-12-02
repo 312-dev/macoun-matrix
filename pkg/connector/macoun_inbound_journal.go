@@ -248,21 +248,21 @@ func (j *inboundJournal) takeForReplay(ctx context.Context, log zerolog.Logger) 
 	return msgs, nil
 }
 
-// startInboundJournal opens this login's journal and puts the messages left
-// over from an earlier run back into the reorder buffer. Without a journal
-// (no key, no database) incoming messages are kept in memory only.
-func (c *IMClient) startInboundJournal(log zerolog.Logger) {
-	if c.Main == nil || c.Main.Bridge == nil || c.Main.Bridge.DB == nil || c.UserLogin == nil {
+// openInboundJournalForLogin opens this login's journal. Connect calls it
+// before the rustpush client exists, so the first message it delivers is
+// stored too; replayInboundJournal runs once the reorder buffer exists.
+// Without a journal (no key, no database) incoming messages are kept in
+// memory only.
+func (c *IMClient) openInboundJournalForLogin(log zerolog.Logger) {
+	if c.inbound != nil || c.Main == nil || c.Main.Bridge == nil || c.Main.Bridge.DB == nil || c.UserLogin == nil {
 		return
 	}
-	ctx := context.Background()
-	j, err := openInboundJournal(ctx, c.Main.Bridge.DB.Database, string(c.UserLogin.ID))
+	j, err := openInboundJournal(context.Background(), c.Main.Bridge.DB.Database, string(c.UserLogin.ID))
 	if err != nil {
 		log.Warn().Err(err).Msg("macoun: inbound message journal unavailable; incoming messages are kept in memory only until handled")
 		return
 	}
 	c.inbound = j
-	c.replayInboundJournal(ctx, log)
 }
 
 // replayInboundJournal puts the stored messages back into the reorder buffer.
