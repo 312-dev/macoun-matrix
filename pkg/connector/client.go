@@ -592,6 +592,11 @@ type IMClient struct {
 	// after a quiet window or when a size limit is reached.
 	msgBuffer *messageBuffer
 
+	// inbound stores each message that enters msgBuffer until its handler has
+	// run, so a restart does not lose it (macoun_inbound_journal.go). nil when
+	// the journal could not be opened.
+	inbound *inboundJournal
+
 	// pendingPortalMsgs holds messages that need portal creation but arrived
 	// before CloudKit sync established the authoritative set of portals.
 	// Without this, the framework drops events where CreatePortal=false and
@@ -695,6 +700,10 @@ type bufferedMessage struct {
 // (macoun_startup_hold.go). Once cloudSyncDone fires, setCloudSyncDone
 // triggers a flush of everything. Messages that are not held, and all messages
 // after sync, use normal quiet-window / max-size flushing.
+//
+// Every buffered message is also stored in the inbound journal until its
+// handler has run (macoun_inbound_journal.go); the next connect replays what a
+// restart left there.
 //
 // Only regular messages, tapbacks, and edits are buffered; time-sensitive
 // events (typing, read/delivery receipts) and control events (unsends,
@@ -833,6 +842,9 @@ func (b *messageBuffer) flushEntries(includeHeld bool) {
 
 	for _, e := range entries {
 		b.dispatch(e.msg)
+		if b.client != nil {
+			b.client.inboundHandled(e.msg)
+		}
 	}
 }
 
@@ -882,8 +894,8 @@ func (b *messageBuffer) releaseUnheld() (released, stillHeld int) {
 }
 
 // stop cancels the flush timer and discards pending messages.
-// Called during Disconnect — remaining messages will be re-delivered
-// by CloudKit on next sync.
+// Called during Disconnect. The inbound journal still has every discarded
+// message, and the next connect replays them (macoun_inbound_journal.go).
 func (b *messageBuffer) stop() {
 	b.mu.Lock()
 	if b.timer != nil {
@@ -1654,6 +1666,7 @@ func (c *IMClient) Connect(ctx context.Context) {
 	// Start periodic state saver (every 5 minutes)
 	c.stopChan = make(chan struct{})
 	c.msgBuffer = &messageBuffer{client: c}
+	c.startInboundJournal(log)
 	go c.periodicStateSave(log)
 	go c.periodicPetRefresh(log)
 	go c.runProviderStatusLoop(log, c.stopChan)
@@ -3319,10 +3332,15 @@ func (c *IMClient) OnMessage(msg rustpushgo.WrappedMessage) {
 	// Buffer regular messages, tapbacks, and edits for timestamp-based
 	// reordering. APNs delivers messages grouped by sender rather than
 	// interleaved chronologically; the buffer sorts them before dispatch.
+	// macoun: stored first, so a restart while it waits does not lose it.
+	if !c.journalIncoming(log, msg) {
+		return
+	}
 	if c.msgBuffer != nil {
 		c.msgBuffer.add(msg)
 	} else {
 		c.dispatchBuffered(msg)
+		c.inboundHandled(msg)
 	}
 }
 
@@ -3370,6 +3388,7 @@ func (c *IMClient) flushPendingPortalMsgs() {
 	for _, msg := range held {
 		msgLog := log.With().Str("msg_uuid", msg.Uuid).Logger()
 		c.handleMessage(msgLog, msg)
+		c.inboundHandled(msg)
 	}
 }
 

@@ -189,6 +189,13 @@ Two more sets of tables make starts fast (see "Startup" in
   recycle bin (message GUIDs, chat identifiers and participants, timestamps;
   no message text) with the CloudKit position it was read up to.
 
+`macoun_inbound_journal` holds each incoming message, tapback and edit from
+the moment it arrives until the bridge has handed it to its handler, so a
+restart in between does not lose it; the next start replays what is left
+(see "Startup" in [overview.md](overview.md)). Rows are encrypted with
+`macoun-inbound-journal.key` in the state directory. If that key file is lost,
+the rows left over are dropped with an error on the next start.
+
 Anisette comes from the same relay. There is no public anisette fallback: with
 no source configured, anisette calls fail with an error. See
 [provider-contract.md](provider-contract.md) for using another provider.
@@ -218,11 +225,13 @@ no new login is needed. Work on a **copy** first.
 6. Check the start log for `macoun-matrix starting` and `Hardware key:
    validation data from NAC relay`. If the second is missing, the relay
    settings were not picked up.
-7. macoun adds the `macoun_outbound_limiter`, `macoun_attachment_index*` and
-   `macoun_recycle_bin_*` tables and the key files `macoun-limiter.key` and
-   `macoun-attachment-index.key`; corten-matrix 1.3.x does not use any of
-   them, so a rollback is unaffected. It leaves session.json's `ids_key_cache`
-   untouched. macoun also writes `macoun_rehydrate_empty:<portal>` and
+7. macoun adds the `macoun_outbound_limiter`, `macoun_attachment_index*`,
+   `macoun_recycle_bin_*` and `macoun_inbound_journal` tables and the key files
+   `macoun-limiter.key`, `macoun-attachment-index.key` and
+   `macoun-inbound-journal.key`; corten-matrix 1.3.x does not use any of
+   them, so a rollback is unaffected (messages still waiting in the journal at
+   that point are not delivered by corten-matrix 1.3.x). It leaves
+   session.json's `ids_key_cache` untouched. macoun also writes `macoun_rehydrate_empty:<portal>` and
    `macoun_local_delete:<portal>` rows into the existing `cloud_maintenance`
    table, which corten-matrix 1.3.x does not read.
 

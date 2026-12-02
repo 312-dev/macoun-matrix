@@ -7,8 +7,9 @@
 // succeeds: inbound messages wait in the in-memory reorder buffer and new
 // portals are not created. In macoun-matrix every CloudKit call needs anisette
 // headers from the Mac relay, so a bridge restart while the Mac is asleep or
-// unreachable would hold every inbound message in memory for as long as the
-// Mac is away, and lose them if the bridge restarts again.
+// unreachable would hold every inbound message for as long as the Mac is away.
+// (Held messages are also stored in macoun_inbound_journal, so a restart
+// replays them; see macoun_inbound_journal.go.)
 //
 // Upstream's reason for the closed gate is that, before tombstones are known,
 // an APNs echo can re-create a portal for a deleted chat. On an install that
