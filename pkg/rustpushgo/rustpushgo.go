@@ -1973,12 +1973,14 @@ func (FfiConverterString) Lift(rb RustBufferI) string {
 func (FfiConverterString) Read(reader io.Reader) string {
 	length := readInt32(reader)
 	buffer := make([]byte, length)
-	read_length, err := reader.Read(buffer)
-	if err != nil {
-		panic(err)
-	}
-	if read_length != int(length) {
-		panic(fmt.Errorf("bad read length when reading string, expected %d, read %d", length, read_length))
+	// macoun: a zero-length value is not read at all. It can be the last field
+	// in its buffer, and bytes.Reader.Read reports io.EOF there even for an
+	// empty slice. io.ReadFull keeps reading until the buffer is full.
+	if length > 0 {
+		read_length, err := io.ReadFull(reader, buffer)
+		if err != nil {
+			panic(fmt.Errorf("bad read length when reading string, expected %d, read %d: %w", length, read_length, err))
+		}
 	}
 	return string(buffer)
 }
@@ -2036,12 +2038,14 @@ func (c FfiConverterBytes) Lift(rb RustBufferI) []byte {
 func (c FfiConverterBytes) Read(reader io.Reader) []byte {
 	length := readInt32(reader)
 	buffer := make([]byte, length)
-	read_length, err := reader.Read(buffer)
-	if err != nil {
-		panic(err)
-	}
-	if read_length != int(length) {
-		panic(fmt.Errorf("bad read length when reading []byte, expected %d, read %d", length, read_length))
+	// macoun: a zero-length value is not read at all. It can be the last field
+	// in its buffer, and bytes.Reader.Read reports io.EOF there even for an
+	// empty slice. io.ReadFull keeps reading until the buffer is full.
+	if length > 0 {
+		read_length, err := io.ReadFull(reader, buffer)
+		if err != nil {
+			panic(fmt.Errorf("bad read length when reading []byte, expected %d, read %d: %w", length, read_length, err))
+		}
 	}
 	return buffer
 }
