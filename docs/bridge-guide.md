@@ -266,7 +266,7 @@ The bridge converts a handful of formats automatically so attachments render in 
 
 ### Always on, outgoing only
 
-- **Other non-JPEG images → JPEG** at quality 95. PNG and similar formats sent from Matrix are re-encoded before being handed to iMessage; the Matrix event is also edited in place so other Matrix clients see the corrected file. Incoming PNG passes through unchanged.
+- **Other non-JPEG images → JPEG** at quality 95. PNG and similar formats sent from Matrix are re-encoded before being handed to iMessage; the Matrix event is also edited in place so other Matrix clients see the corrected file. That edit, like the bridge's other edits of its own (link previews, a caption split off into its own message, an attachment that arrived late), carries `com.beeper.dont_render_edited`, so clients do not label the message (edited). Incoming PNG passes through unchanged.
 
 ### Opt-in, incoming only
 
