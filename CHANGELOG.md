@@ -26,6 +26,14 @@
   mention of that person. Mentions sent from Matrix still go out as text.
 * Fixed the first chat with a new contact sometimes having no room name, which
   made clients list its members, bridge bot included, like a group.
+* Fixed the bridge crashing when the Rust side logged a message with an empty
+  text.
+* Fixed incoming messages waiting out the startup sync being lost when the
+  bridge restarted before handling them. They are kept, encrypted, in the new
+  `macoun_inbound_journal` table and replayed on the next start.
+* Fixed a startup CloudKit sync that never returns holding incoming messages
+  until a restart. On an install that has synced before, they flow again
+  after 10 minutes.
 
 # v0.1.0 (2026-11-26)
 
