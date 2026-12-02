@@ -1342,6 +1342,7 @@ func (c *IMClient) Connect(ctx context.Context) {
 		}
 	}
 
+	c.openInboundJournalForLogin(log)
 	client, err := rustpushgo.NewClient(c.connection, c.users, c.identity, c.config, c.tokenProvider, c, c)
 	if err != nil {
 		log.Err(err).Msg("Failed to create rustpush client")
@@ -1666,7 +1667,7 @@ func (c *IMClient) Connect(ctx context.Context) {
 	// Start periodic state saver (every 5 minutes)
 	c.stopChan = make(chan struct{})
 	c.msgBuffer = &messageBuffer{client: c}
-	c.startInboundJournal(log)
+	c.replayInboundJournal(context.Background(), log)
 	go c.periodicStateSave(log)
 	go c.periodicPetRefresh(log)
 	go c.runProviderStatusLoop(log, c.stopChan)
