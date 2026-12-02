@@ -2010,7 +2010,12 @@ func (c *IMClient) runBodyScrubLoop(log zerolog.Logger, stopChan <-chan struct{}
 // runCloudSyncBootstrap runs the bootstrap CloudKit pass (runOnce) until it
 // succeeds, retrying every cloudSyncRetryInterval. It reports false when the
 // bridge stops before a pass succeeds.
+// macoun: while it runs, macounWatchBootstrap opens the gate on an existing
+// install if the bootstrap takes longer than macounBootstrapStallAfter,
+// including a pass that never returns.
 func (c *IMClient) runCloudSyncBootstrap(ctx context.Context, log zerolog.Logger, runOnce func(context.Context) error) bool {
+	stopWatch := c.macounWatchBootstrap(ctx, log)
+	defer stopWatch()
 	bootstrapFailures := 0
 	for {
 		err := runOnce(ctx)
@@ -2135,7 +2140,8 @@ func (c *IMClient) runCloudSyncController(log zerolog.Logger) {
 	// messageBuffer); handleMessage itself only checks cloudSyncDone for NEW
 	// portal creation.
 	// macoun: exception for installs that have synced before, which open the
-	// gate after macounBootstrapFailOpenAfter failures; see macoun_bootstrap.go.
+	// gate after macounBootstrapFailOpenAfter failures, or once the bootstrap
+	// has run for macounBootstrapStallAfter; see macoun_bootstrap.go.
 	c.cloudSyncRunningLock.Lock()
 	c.cloudSyncRunning = true
 	c.cloudSyncRunningLock.Unlock()
