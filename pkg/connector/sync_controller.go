@@ -2007,6 +2007,36 @@ func (c *IMClient) runBodyScrubLoop(log zerolog.Logger, stopChan <-chan struct{}
 	}
 }
 
+// runCloudSyncBootstrap runs the bootstrap CloudKit pass (runOnce) until it
+// succeeds, retrying every cloudSyncRetryInterval. It reports false when the
+// bridge stops before a pass succeeds.
+func (c *IMClient) runCloudSyncBootstrap(ctx context.Context, log zerolog.Logger, runOnce func(context.Context) error) bool {
+	bootstrapFailures := 0
+	for {
+		err := runOnce(ctx)
+		if err != nil {
+			bootstrapFailures++
+			// macoun: fail open on an existing install (see macounShouldFailOpen).
+			if !c.isCloudSyncDone() && c.macounShouldFailOpen(ctx, log, bootstrapFailures) {
+				log.Warn().Err(err).Int("failures", bootstrapFailures).
+					Msg("macoun: CloudKit bootstrap still failing; opening the APNs gate so messages flow, bootstrap keeps retrying")
+				c.setCloudSyncDone()
+			}
+			log.Error().Err(err).
+				Dur("retry_in", cloudSyncRetryInterval).
+				Bool("gate_open", c.isCloudSyncDone()).
+				Msg("CloudKit sync failed, will retry")
+			select {
+			case <-time.After(cloudSyncRetryInterval):
+				continue
+			case <-c.stopChan:
+				return false
+			}
+		}
+		return true
+	}
+}
+
 func (c *IMClient) runCloudSyncController(log zerolog.Logger) {
 	// This goroutine used to run without a recover on purpose: a panic here
 	// leaves setCloudSyncDone() uncalled, which permanently blocks the APNs
@@ -2116,30 +2146,12 @@ func (c *IMClient) runCloudSyncController(log zerolog.Logger) {
 		c.cloudSyncRunning = false
 		c.cloudSyncRunningLock.Unlock()
 	}()
-	bootstrapFailures := 0
 	atomic.StoreInt64(&c.bootstrapSyncStartMS, time.Now().UnixMilli())
-	for {
+	if !c.runCloudSyncBootstrap(ctx, log, func(ctx context.Context) error {
 		_, err := c.runCloudSyncOnceSerialized(ctx, log, true)
-		if err != nil {
-			bootstrapFailures++
-			// macoun: fail open on an existing install (see macounShouldFailOpen).
-			if !c.isCloudSyncDone() && c.macounShouldFailOpen(ctx, log, bootstrapFailures) {
-				log.Warn().Err(err).Int("failures", bootstrapFailures).
-					Msg("macoun: CloudKit bootstrap still failing; opening the APNs gate so messages flow, bootstrap keeps retrying")
-				c.setCloudSyncDone()
-			}
-			log.Error().Err(err).
-				Dur("retry_in", cloudSyncRetryInterval).
-				Bool("gate_open", c.isCloudSyncDone()).
-				Msg("CloudKit sync failed, will retry")
-			select {
-			case <-time.After(cloudSyncRetryInterval):
-				continue
-			case <-c.stopChan:
-				return
-			}
-		}
-		break
+		return err
+	}) {
+		return
 	}
 
 	// Soft-delete cloud records for portals that should be dead:
