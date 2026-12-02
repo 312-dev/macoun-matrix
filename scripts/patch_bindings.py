@@ -207,7 +207,60 @@ func rustBufferFromC(crb C.RustBuffer) RustBuffer {
         content = content.replace('rustBufferToC(rustBufferToC(', 'rustBufferToC(')
     while 'rustBufferFromC(rustBufferFromC(' in content:
         content = content.replace('rustBufferFromC(rustBufferFromC(', 'rustBufferFromC(')
-    
+
+    # 8. macoun: zero-length string and []byte reads
+    content = patch_zero_length_reads(content)
+
+    return content
+
+
+def patch_zero_length_reads(content: str) -> str:
+    """Make FfiConverterString.Read and FfiConverterBytes.Read accept a
+    zero-length value at the end of a buffer.
+
+    The generated readers call reader.Read once and panic on any error.
+    bytes.Reader.Read returns io.EOF when the reader is exhausted, even for an
+    empty slice, so an empty string or byte array that is the last field of a
+    buffer panics: a Rust log record with an empty message (the last of the
+    RustLogSink callback's three arguments), or a record ending in one. The
+    patched readers skip the read for length 0 and use io.ReadFull otherwise.
+    Covered by pkg/rustpushgo/macoun_ffi_read_test.go. Fails if the generated
+    code no longer has either shape, so a generator change cannot drop the fix
+    silently.
+    """
+    for kind, ret in (('string', 'string(buffer)'), ('[]byte', 'buffer')):
+        generated = (
+            '\tlength := readInt32(reader)\n'
+            '\tbuffer := make([]byte, length)\n'
+            '\tread_length, err := reader.Read(buffer)\n'
+            '\tif err != nil {\n'
+            '\t\tpanic(err)\n'
+            '\t}\n'
+            '\tif read_length != int(length) {\n'
+            f'\t\tpanic(fmt.Errorf("bad read length when reading {kind}, expected %d, read %d", length, read_length))\n'
+            '\t}\n'
+            f'\treturn {ret}\n'
+        )
+        patched = (
+            '\tlength := readInt32(reader)\n'
+            '\tbuffer := make([]byte, length)\n'
+            '\t// macoun: a zero-length value is not read at all. It can be the last field\n'
+            '\t// in its buffer, and bytes.Reader.Read reports io.EOF there even for an\n'
+            '\t// empty slice. io.ReadFull keeps reading until the buffer is full.\n'
+            '\tif length > 0 {\n'
+            '\t\tread_length, err := io.ReadFull(reader, buffer)\n'
+            '\t\tif err != nil {\n'
+            f'\t\t\tpanic(fmt.Errorf("bad read length when reading {kind}, expected %d, read %d: %w", length, read_length, err))\n'
+            '\t\t}\n'
+            '\t}\n'
+            f'\treturn {ret}\n'
+        )
+        if patched in content:
+            continue
+        if content.count(generated) != 1:
+            raise SystemExit(f'patch_bindings: the generated {kind} reader has changed; '
+                             'update patch_zero_length_reads')
+        content = content.replace(generated, patched)
     return content
 
 if __name__ == '__main__':
