@@ -621,6 +621,10 @@ type IMClient struct {
 	groupRoomOverride   groupRoomOps
 	matrixMediaOverride func(ctx context.Context, uri id.ContentURIString) ([]byte, error)
 
+	// targetValidatorOverride replaces the rustpush client in ResolveIdentifier
+	// (macoun_resolve.go). nil outside tests.
+	targetValidatorOverride targetValidator
+
 	// remoteEventOverride receives the events syncLiveGroupRoomMembers would
 	// queue to bridgev2. nil outside tests.
 	remoteEventOverride func(evt bridgev2.RemoteEvent)
@@ -8334,7 +8338,8 @@ func (c *IMClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*bri
 }
 
 func (c *IMClient) ResolveIdentifier(ctx context.Context, identifier string, createChat bool) (resp *bridgev2.ResolveIdentifierResponse, err error) {
-	if c.client == nil {
+	validator := c.targetValidator()
+	if validator == nil {
 		return nil, bridgev2.ErrNotLoggedIn
 	}
 	// ValidateTargets crosses into the identity-manager FFI path, which has
@@ -8355,7 +8360,7 @@ func (c *IMClient) ResolveIdentifier(ctx context.Context, identifier string, cre
 	// a bare number comes back as LookupFailed(6001), which reads below as
 	// "not on iMessage" for someone who is.
 	identifier = normalizeStartChatIdentifier(identifier)
-	valid := c.client.ValidateTargets([]string{identifier}, c.handle)
+	valid := validator.ValidateTargets([]string{identifier}, c.handle)
 	if len(valid) == 0 {
 		return nil, fmt.Errorf("user not found on iMessage: %s", identifier)
 	}
