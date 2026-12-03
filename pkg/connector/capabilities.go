@@ -8,7 +8,11 @@
 package connector
 
 import (
+	"time"
+
 	"go.mau.fi/util/ffmpeg"
+	"go.mau.fi/util/jsontime"
+	"go.mau.fi/util/ptr"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/event"
 )
@@ -21,14 +25,19 @@ func supportedIfFFmpeg() event.CapabilitySupportLevel {
 }
 
 const iMessageMaxFileSize = 2000 * 1024 * 1024 // 2 GB
-const capabilityID = "fi.mau.imessage.capabilities.2026_11"
+const capabilityID = "fi.mau.imessage.capabilities.2026_12"
 
 var caps = &event.RoomFeatures{
 	ID: capabilityID,
 
+	// What parse_html_to_parts (lib.rs) turns into iMessage text attributes,
+	// and the mention pills macoun_outbound_html.go rewrites into <mention>.
 	Formatting: map[event.FormattingFeature]event.CapabilitySupportLevel{
-		event.FmtBold:   event.CapLevelDropped,
-		event.FmtItalic: event.CapLevelDropped,
+		event.FmtBold:          event.CapLevelFullySupported,
+		event.FmtItalic:        event.CapLevelFullySupported,
+		event.FmtUnderline:     event.CapLevelFullySupported,
+		event.FmtStrikethrough: event.CapLevelFullySupported,
+		event.FmtUserLink:      event.CapLevelFullySupported,
 	},
 	File: map[event.CapabilityMsgType]*event.FileFeatures{
 		event.MsgImage: {
@@ -85,9 +94,16 @@ var caps = &event.RoomFeatures{
 	// the outbound splitter only catches whatever gets past it.
 	MaxTextLength: maxTextContentBytes,
 
-	Reply:               event.CapLevelFullySupported,
-	Edit:                event.CapLevelFullySupported,
-	Delete:              event.CapLevelFullySupported,
+	Reply:  event.CapLevelFullySupported,
+	Edit:   event.CapLevelFullySupported,
+	Delete: event.CapLevelFullySupported,
+	// Apple's limits ("Unsend or edit messages on iPhone", support.apple.com):
+	// edit up to five times within 15 minutes, unsend within 2 minutes.
+	// bridgev2 refuses a Matrix edit past EditMaxAge or EditMaxCount itself;
+	// DeleteMaxAge only tells clients when to stop offering unsend.
+	EditMaxCount:        5,
+	EditMaxAge:          ptr.Ptr(jsontime.S(15 * time.Minute)),
+	DeleteMaxAge:        ptr.Ptr(jsontime.S(2 * time.Minute)),
 	DeleteChat:          true,
 	Reaction:            event.CapLevelFullySupported,
 	ReactionCount:       1,
@@ -142,9 +158,11 @@ func (c *IMConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 	return generalCaps
 }
 
-// Bump the capabilities version whenever `caps` changes, otherwise portals keep
-// serving the previously cached capability event. Last bumped when the group
-// state and member actions were added.
+// Whenever `caps` changes, bump both this capabilities version and
+// capabilityID. A new version makes bridgev2 re-send the event to every portal
+// at startup, and it sends only where the ID differs from the stored one, so
+// without both, rooms keep the previous event. Last bumped when the formatting,
+// edit and unsend limits were declared.
 func (c *IMConnector) GetBridgeInfoVersion() (info, capabilities int) {
-	return 1, 3
+	return 1, 4
 }
