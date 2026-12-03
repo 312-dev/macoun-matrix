@@ -2,6 +2,7 @@ package connector
 
 import (
 	"testing"
+	"time"
 
 	"maunium.net/go/mautrix/event"
 )
@@ -65,18 +66,42 @@ func TestCaps_FileTypes(t *testing.T) {
 	}
 }
 
+// The formats parse_html_to_parts (lib.rs) turns into iMessage text attributes,
+// plus the mention pills macoun_outbound_html.go rewrites into <mention>.
 func TestCaps_Formatting(t *testing.T) {
-	if caps.Formatting[event.FmtBold] != event.CapLevelDropped {
-		t.Errorf("caps.Formatting[bold] = %v, want Dropped", caps.Formatting[event.FmtBold])
+	for _, f := range []event.FormattingFeature{event.FmtBold, event.FmtItalic, event.FmtUnderline, event.FmtStrikethrough, event.FmtUserLink} {
+		for name, c := range map[string]*event.RoomFeatures{"caps": caps, "capsDM": capsDM} {
+			if c.Formatting[f] != event.CapLevelFullySupported {
+				t.Errorf("%s.Formatting[%s] = %v, want FullySupported", name, f, c.Formatting[f])
+			}
+		}
 	}
-	if caps.Formatting[event.FmtItalic] != event.CapLevelDropped {
-		t.Errorf("caps.Formatting[italic] = %v, want Dropped", caps.Formatting[event.FmtItalic])
+}
+
+// Apple's limits: edit up to five times within 15 minutes, unsend within
+// 2 minutes ("Unsend or edit messages on iPhone", support.apple.com).
+func TestCaps_EditDeleteWindows(t *testing.T) {
+	for name, c := range map[string]*event.RoomFeatures{"caps": caps, "capsDM": capsDM} {
+		if c.EditMaxCount != 5 {
+			t.Errorf("%s.EditMaxCount = %d, want 5", name, c.EditMaxCount)
+		}
+		if c.EditMaxAge == nil || c.EditMaxAge.Duration != 15*time.Minute {
+			t.Errorf("%s.EditMaxAge = %v, want 15m", name, c.EditMaxAge)
+		}
+		if c.DeleteMaxAge == nil || c.DeleteMaxAge.Duration != 2*time.Minute {
+			t.Errorf("%s.DeleteMaxAge = %v, want 2m", name, c.DeleteMaxAge)
+		}
 	}
-	if _, ok := caps.Formatting[event.FmtUnderline]; ok {
-		t.Error("caps.Formatting should not include underline")
+}
+
+// Changing caps without a new ID leaves every existing room on the old event:
+// bridgev2 re-sends only when the ID differs from the stored one.
+func TestCaps_IDTracksContent(t *testing.T) {
+	if caps.ID != "fi.mau.imessage.capabilities.2026_12" {
+		t.Errorf("caps.ID = %q; bump it (and GetBridgeInfoVersion) with any caps change", caps.ID)
 	}
-	if _, ok := caps.Formatting[event.FmtStrikethrough]; ok {
-		t.Error("caps.Formatting should not include strikethrough")
+	if _, capVer := (&IMConnector{}).GetBridgeInfoVersion(); capVer != 4 {
+		t.Errorf("capabilities version = %d, want 4", capVer)
 	}
 }
 
