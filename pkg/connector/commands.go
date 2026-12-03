@@ -367,8 +367,8 @@ func startChatResolveAndReply(ce *commands.Event, login *bridgev2.UserLogin, raw
 
 	resp, err := provisionutil.ResolveIdentifier(ce.Ctx, login, identifier, true)
 	if err != nil {
-		ce.Reply("Couldn't start chat with `%s`: %v\n\nMake sure the recipient has iMessage enabled on this %s.",
-			identifier, err, startChatKindLabel(identifier))
+		ce.Reply("Couldn't start chat with `%s`: %v\n\nThe iMessage lookup did not complete; try again in a moment.",
+			identifier, err)
 		return
 	}
 	if resp == nil {

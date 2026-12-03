@@ -8360,9 +8360,14 @@ func (c *IMClient) ResolveIdentifier(ctx context.Context, identifier string, cre
 	// a bare number comes back as LookupFailed(6001), which reads below as
 	// "not on iMessage" for someone who is.
 	identifier = normalizeStartChatIdentifier(identifier)
-	valid := validator.ValidateTargets([]string{identifier}, c.handle)
+	valid := validator.ValidateTargets([]string{identifier}, checkedHandle(c.handle))
+	if reason, failed := lookupFailure(valid); failed {
+		return nil, fmt.Errorf("iMessage lookup for %s failed: %s", identifier, reason)
+	}
 	if len(valid) == 0 {
-		return nil, fmt.Errorf("user not found on iMessage: %s", identifier)
+		// Not on iMessage. bridgev2 answers a nil response with no error as
+		// 404 "Identifier not found"; an error would be a 500.
+		return nil, nil
 	}
 
 	userID := makeUserID(identifier)
