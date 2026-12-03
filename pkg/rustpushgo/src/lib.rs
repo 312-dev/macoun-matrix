@@ -314,6 +314,69 @@ pub(crate) fn split_effect_envelope(text: String) -> (Option<String>, String) {
     (None, text)
 }
 
+/// validate_targets' handle may start with "\x00CK\x01" (checkedHandle in
+/// macoun_resolve.go). It keeps the FFI signature unchanged, the same way the
+/// edit and effect envelopes ride on send_message's text. Returns whether the
+/// marker was there and the handle without it.
+fn split_checked_handle(handle: &str) -> (bool, String) {
+    match handle.strip_prefix("\x00CK\x01") {
+        Some(rest) => (true, rest.to_string()),
+        None => (false, handle.to_string()),
+    }
+}
+
+/// What validate_targets returns. An empty list with no error means Apple
+/// answered and none of the targets has iMessage keys. For a checked lookup
+/// whose attempt failed or panicked and left nothing in the cache, the list is
+/// instead the single entry "\x00ER\x01<reason>" (lookupFailure in
+/// macoun_resolve.go), so a failed lookup is not mistaken for "not on
+/// iMessage". Unchecked callers get the plain list either way.
+fn checked_lookup_result(
+    checked: bool,
+    valid: Vec<String>,
+    error: Option<&str>,
+    poisoned: &[String],
+) -> Vec<String> {
+    if !checked || !valid.is_empty() {
+        return valid;
+    }
+    if let Some(err) = error {
+        return vec![format!("\x00ER\x01{}", err)];
+    }
+    if !poisoned.is_empty() {
+        return vec!["\x00ER\x01lookup panicked".to_string()];
+    }
+    valid
+}
+
+#[cfg(test)]
+mod macoun_checked_lookup_tests {
+    use super::*;
+
+    #[test]
+    fn macoun_checked_handle_marker_is_stripped() {
+        assert_eq!(split_checked_handle("\x00CK\x01tel:+15550000000"), (true, "tel:+15550000000".to_string()));
+        assert_eq!(split_checked_handle("tel:+15550000000"), (false, "tel:+15550000000".to_string()));
+    }
+
+    #[test]
+    fn macoun_checked_lookup_reports_failure_only_when_checked_and_empty() {
+        let none: Vec<String> = vec![];
+        let found = vec!["tel:+15551230000".to_string()];
+        // Apple answered, no keys: empty, checked or not.
+        assert!(checked_lookup_result(true, vec![], None, &none).is_empty());
+        // Failed attempt: reported to a checked caller only.
+        assert_eq!(checked_lookup_result(true, vec![], Some("timed out after 30s"), &none),
+            vec!["\x00ER\x01timed out after 30s".to_string()]);
+        assert!(checked_lookup_result(false, vec![], Some("timed out after 30s"), &none).is_empty());
+        // Panicked attempt.
+        assert_eq!(checked_lookup_result(true, vec![], None, &found),
+            vec!["\x00ER\x01lookup panicked".to_string()]);
+        // Keys already cached win over a failed refresh.
+        assert_eq!(checked_lookup_result(true, found.clone(), Some("timed out"), &none), found);
+    }
+}
+
 /// The effect and subject for send_attachment. Its body may start with the
 /// effect envelope, which the Go side sends alone for a photo or file that
 /// carries an effect; whatever follows the envelope is the subject.
@@ -9669,6 +9732,11 @@ impl Client {
         // no safety at this call site anyway — a single-target lookup that
         // panics is caught, returns empty, and costs exactly one attempt with
         // or without an entry.
+        //
+        // A handle carrying the checked-lookup marker (split_checked_handle)
+        // asks for a failed lookup to be reported rather than read as "not on
+        // iMessage"; see checked_lookup_result.
+        let (checked, handle) = split_checked_handle(&handle);
         let report = ids_guard::guarded_cache_keys(
             &self.client.identity,
             "com.apple.madrid",
@@ -9683,11 +9751,12 @@ impl Client {
             info!("validate_targets: cache_keys(n={}) failed: {}", targets.len(), err);
         }
         let cache = self.client.identity.cache.lock().await;
-        targets
+        let valid: Vec<String> = targets
             .iter()
             .filter(|t| !cache.get_keys("com.apple.madrid", &handle, t).is_empty())
             .cloned()
-            .collect()
+            .collect();
+        checked_lookup_result(checked, valid, report.error.as_deref(), &report.poisoned)
     }
 
     pub async fn send_message(
