@@ -42,6 +42,9 @@
   original image again on Matrix.
 * Fixed messages labelled (edited) when only the bridge changed them: a
   converted image, a split caption, a link preview or a late attachment.
+* Fixed resolving a number or email that is not on iMessage through the
+  provisioning API answering 500. It now answers 404, and a lookup that
+  failed stays an error.
 
 # v0.1.0 (2026-11-26)
 
