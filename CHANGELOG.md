@@ -45,6 +45,10 @@
 * Fixed resolving a number or email that is not on iMessage through the
   provisioning API answering 500. It now answers 404, and a lookup that
   failed stays an error.
+* Fixed clients hiding formatting the bridge sends, and offering edit and
+  unsend on messages Apple refuses. The room features now declare bold,
+  italic, underline, strikethrough and mentions, five edits within 15
+  minutes, and unsend within 2 minutes.
 
 # v0.1.0 (2026-11-26)
 
