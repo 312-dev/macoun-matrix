@@ -103,6 +103,7 @@ func BridgeCommands() []*commands.FullHandler {
 		cmdGroupAdd,
 		cmdGroupRemove,
 		cmdGroupLeave,
+		cmdSendFrom,
 		cmdStatuskitState,
 		cmdStatuskitShare,
 		cmdStatuskitResetKeys,

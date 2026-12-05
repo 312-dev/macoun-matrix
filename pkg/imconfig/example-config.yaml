@@ -43,7 +43,9 @@ max_attachment_size_mb: 100
 # edits still build previews normally.
 url_previews_in_backfill: true
 
-# Override the outgoing iMessage identity (what recipients see your messages "from").
+# Override the default outgoing iMessage identity (what recipients see your messages
+# "from"). A DM replies from the address the other person last wrote to; this one
+# is used where that is unknown, and always for SMS and groups.
 # Use the full URI format: "tel:+15551234567" or "mailto:user@example.com".
 # Leave empty to use the handle chosen during login.
 # Available handles are logged on startup.

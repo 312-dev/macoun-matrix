@@ -71,7 +71,9 @@ type IMConfig struct {
 	// and outbound edits still build previews normally. Default true.
 	URLPreviewsInBackfill bool `yaml:"url_previews_in_backfill"`
 
-	// PreferredHandle overrides the outgoing iMessage identity.
+	// PreferredHandle overrides the default outgoing iMessage identity: what a
+	// DM sends from until someone writes to one of the user's addresses, and
+	// what SMS chats and groups always send from (macoun_send_handle.go).
 	// Use the full URI format: "tel:+15551234567" or "mailto:user@example.com".
 	// If empty, the handle chosen during login is used.
 	PreferredHandle string `yaml:"preferred_handle"`

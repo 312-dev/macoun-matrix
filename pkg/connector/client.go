@@ -597,6 +597,12 @@ type IMClient struct {
 	// the journal could not be opened.
 	inbound *inboundJournal
 
+	// sendHandles records, per DM, which of the user's addresses the other
+	// person wrote to and from (macoun_send_handle.go). nil when it could not
+	// be opened; sends then use the login-wide handle.
+	sendHandles     *sendHandleStore
+	sendHandleCache sync.Map // portal ID -> sendHandleRecord
+
 	// pendingPortalMsgs holds messages that need portal creation but arrived
 	// before CloudKit sync established the authoritative set of portals.
 	// Without this, the framework drops events where CreatePortal=false and
@@ -1347,6 +1353,7 @@ func (c *IMClient) Connect(ctx context.Context) {
 	}
 
 	c.openInboundJournalForLogin(log)
+	c.openSendHandlesForLogin(ctx)
 	client, err := rustpushgo.NewClient(c.connection, c.users, c.identity, c.config, c.tokenProvider, c, c)
 	if err != nil {
 		log.Err(err).Msg("Failed to create rustpush client")
@@ -3506,6 +3513,12 @@ func (c *IMClient) handleMessage(log zerolog.Logger, msg rustpushgo.WrappedMessa
 	sender := c.makeEventSender(msg.Sender)
 	portalKey := c.makePortalKey(msg.Participants, msg.GroupName, msg.Sender, msg.SenderGuid, msg.IsSms)
 	sender = c.canonicalizeDMSender(portalKey, sender)
+
+	// Record which of the user's addresses this DM was written to and from,
+	// before canonicalization hides it (macoun_send_handle.go).
+	if msg.Sender != nil {
+		c.observeLiveMessage(context.Background(), portalKey.ID, msg.Participants, *msg.Sender, msg.IsStoredMessage)
+	}
 
 	// Keep the stored gid: group roster in sync with the sender's current view
 	// of the conversation. Only trust live (non-stored) messages — a stored
@@ -6488,7 +6501,7 @@ func (c *IMClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matrix
 		return r, err
 	}
 
-	conv := c.portalToConversation(msg.Portal)
+	conv, from := c.portalSend(msg.Portal)
 
 	// A stale carrier flag would route this into the SMS relay, where a bridge
 	// with no forwarding device silently drops it. Override for THIS send only:
@@ -6526,7 +6539,7 @@ func (c *IMClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matrix
 
 	// File/image messages
 	if msg.Content.URL != "" || msg.Content.File != nil {
-		return c.handleMatrixFile(ctx, msg, conv)
+		return c.handleMatrixFile(ctx, msg, conv, from)
 	}
 
 	textToSend := c.convertURLPreviewToIMessage(ctx, msg.Content)
@@ -6548,7 +6561,7 @@ func (c *IMClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matrix
 	}
 	first := outboundTextWithEffect(ctx, rawContent, conv.IsSms, outbound[0])
 	formatted := c.outboundHTML(ctx, msg.Content, conv.IsSms, textToSend, len(outbound))
-	uuid, err := c.client.SendMessage(conv, first, formatted, c.handle, replyGuid, replyPart, nil)
+	uuid, err := c.client.SendMessage(conv, first, formatted, from, replyGuid, replyPart, nil)
 	if err != nil {
 		// rustpush retried an unreachable iMessage as SMS and found no relay to
 		// carry it. Surface the same explanation as the pre-send guard rather than
@@ -6580,7 +6593,7 @@ func (c *IMClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matrix
 	// message deleted while the tail stayed on the recipient's device.
 	var continuationUUIDs []string
 	for i, chunk := range outbound[1:] {
-		contUUID, contErr := c.client.SendMessage(conv, chunk, nil, c.handle, nil, nil, nil)
+		contUUID, contErr := c.client.SendMessage(conv, chunk, nil, from, nil, nil, nil)
 		if contErr != nil {
 			zerolog.Ctx(ctx).Warn().Err(contErr).
 				Str("uuid", uuid).
@@ -6772,7 +6785,7 @@ func awaitFixedImage(ch <-chan *event.MessageEventContent) *event.MessageEventCo
 	}
 }
 
-func (c *IMClient) handleMatrixFile(ctx context.Context, msg *bridgev2.MatrixMessage, conv rustpushgo.WrappedConversation) (*bridgev2.MatrixMessageResponse, error) {
+func (c *IMClient) handleMatrixFile(ctx context.Context, msg *bridgev2.MatrixMessage, conv rustpushgo.WrappedConversation, from string) (*bridgev2.MatrixMessageResponse, error) {
 	var data []byte
 	var err error
 	if msg.Content.File != nil {
@@ -6876,7 +6889,7 @@ func (c *IMClient) handleMatrixFile(ctx context.Context, msg *bridgev2.MatrixMes
 
 	// Rust-side send_with_flap_retry handles SendTimedOut retry with a stable
 	// UUID — no Go-side retry here (would orphan delivery receipts).
-	uuid, err := c.client.SendAttachment(conv, data, mimeType, mimeToUTI(mimeType), fileName, c.handle, replyGuid, replyPart, effectBody)
+	uuid, err := c.client.SendAttachment(conv, data, mimeType, mimeToUTI(mimeType), fileName, from, replyGuid, replyPart, effectBody)
 	if err != nil {
 		if errors.Is(err, rustpushgo.ErrWrappedErrorNoSmsRelay) {
 			return nil, errNoCarrierRoute
@@ -6898,7 +6911,7 @@ func (c *IMClient) handleMatrixFile(ctx context.Context, msg *bridgev2.MatrixMes
 	textMXID := id.EventID("")
 	siblingUUID := ""
 	if hasCaption {
-		tUUID, textErr := c.client.SendMessage(conv, msg.Content.Body, nil, c.handle, nil, nil, nil)
+		tUUID, textErr := c.client.SendMessage(conv, msg.Content.Body, nil, from, nil, nil, nil)
 		if textErr != nil {
 			zerolog.Ctx(ctx).Warn().Err(textErr).Str("attachment_uuid", uuid).Msg("Failed to send caption as follow-up text; attachment was delivered")
 		} else {
@@ -7018,12 +7031,12 @@ func (c *IMClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.MatrixT
 	if c.client == nil || !c.Main.Config.TypingNotifications {
 		return nil
 	}
-	conv := c.portalToConversation(msg.Portal)
+	conv, from := c.portalSend(msg.Portal)
 	if conv.IsSms {
 		return nil
 	}
 	return retrySendOnAPNsFlap(func() error {
-		return c.client.SendTyping(conv, msg.IsTyping, c.handle)
+		return c.client.SendTyping(conv, msg.IsTyping, from)
 	})
 }
 
@@ -7031,7 +7044,7 @@ func (c *IMClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridgev
 	if c.client == nil || !c.Main.Config.ReadReceipts {
 		return nil
 	}
-	conv := c.portalToConversation(receipt.Portal)
+	conv, from := c.portalSend(receipt.Portal)
 	if conv.IsSms {
 		return nil
 	}
@@ -7045,7 +7058,7 @@ func (c *IMClient) HandleMatrixReadReceipt(ctx context.Context, receipt *bridgev
 		forUuid = &uuid
 	}
 	err := retrySendOnAPNsFlap(func() error {
-		return c.client.SendReadReceipt(conv, c.handle, forUuid)
+		return c.client.SendReadReceipt(conv, from, forUuid)
 	})
 	if err != nil {
 		errStr := err.Error()
@@ -7079,7 +7092,7 @@ func (c *IMClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.MatrixEdi
 	// accurate and the peer has since joined iMessage, and acting on the wrong one
 	// retargets the operation at a GUID the recipient's device holds as an SMS.
 	// The right input is cloud_message.service.
-	conv := c.portalToConversation(msg.Portal)
+	conv, from := c.portalSend(msg.Portal)
 	if conv.IsSms {
 		return fmt.Errorf("edits are not supported for SMS conversations")
 	}
@@ -7101,7 +7114,7 @@ func (c *IMClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.MatrixEdi
 	// rules as a send (outboundHTML); conv.IsSms is already ruled out above.
 	formatted := c.outboundHTML(ctx, msg.Content, false, msg.Content.Body, 1)
 	// Rust-side retry handles SendTimedOut with stable UUID.
-	_, err := c.client.SendEdit(conv, targetGUID, 0, outboundEditText(formatted, msg.Content.Body), c.handle)
+	_, err := c.client.SendEdit(conv, targetGUID, 0, outboundEditText(formatted, msg.Content.Body), from)
 	if err == nil {
 		// Work around mautrix-go bridgev2 not incrementing EditCount before saving.
 		msg.EditTarget.EditCount++
@@ -7124,7 +7137,7 @@ func (c *IMClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2.
 	// accurate and the peer has since joined iMessage, and acting on the wrong one
 	// retargets the operation at a GUID the recipient's device holds as an SMS.
 	// The right input is cloud_message.service.
-	conv := c.portalToConversation(msg.Portal)
+	conv, from := c.portalSend(msg.Portal)
 	if conv.IsSms {
 		return fmt.Errorf("message retraction is not supported for SMS conversations")
 	}
@@ -7148,7 +7161,7 @@ func (c *IMClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2.
 
 	if siblingUUID != "" {
 		c.trackOutboundUnsend(siblingUUID)
-		if _, sibErr := c.client.SendUnsend(conv, siblingUUID, 0, c.handle); sibErr != nil {
+		if _, sibErr := c.client.SendUnsend(conv, siblingUUID, 0, from); sibErr != nil {
 			zerolog.Ctx(ctx).Warn().Err(sibErr).
 				Str("sibling_uuid", siblingUUID).
 				Msg("Failed to unsend sibling iMessage on split image+caption redact")
@@ -7168,7 +7181,7 @@ func (c *IMClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2.
 	for i := len(continuationUUIDs) - 1; i >= 0; i-- {
 		contUUID := continuationUUIDs[i]
 		c.trackOutboundUnsend(contUUID)
-		if _, contErr := c.client.SendUnsend(conv, contUUID, 0, c.handle); contErr != nil {
+		if _, contErr := c.client.SendUnsend(conv, contUUID, 0, from); contErr != nil {
 			zerolog.Ctx(ctx).Warn().Err(contErr).
 				Str("continuation_uuid", contUUID).
 				Msg("Failed to unsend continuation chunk on redact of split message")
@@ -7184,7 +7197,7 @@ func (c *IMClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2.
 	// Track outbound unsend so we can suppress the APNs echo.
 	c.trackOutboundUnsend(string(msg.TargetMessage.ID))
 	// Rust-side retry handles SendTimedOut with stable UUID.
-	_, err := c.client.SendUnsend(conv, string(msg.TargetMessage.ID), 0, c.handle)
+	_, err := c.client.SendUnsend(conv, string(msg.TargetMessage.ID), 0, from)
 
 	// Soft-delete the message in local DB so it doesn't re-bridge on backfill,
 	// while preserving the UUID for echo detection.
@@ -7233,7 +7246,7 @@ func (c *IMClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Matri
 	// accurate and the peer has since joined iMessage, and acting on the wrong one
 	// retargets the operation at a GUID the recipient's device holds as an SMS.
 	// The right input is cloud_message.service.
-	conv := c.portalToConversation(msg.Portal)
+	conv, from := c.portalSend(msg.Portal)
 	reaction, emoji := emojiToTapbackType(msg.Content.RelatesTo.Key)
 
 	if conv.IsSms {
@@ -7259,7 +7272,7 @@ func (c *IMClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Matri
 			}
 		}
 		// Rust-side retry handles SendTimedOut with stable UUID.
-		uuid, err := c.client.SendMessage(conv, reactionText, nil, c.handle, &targetGUID, nil, nil)
+		uuid, err := c.client.SendMessage(conv, reactionText, nil, from, &targetGUID, nil, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to send SMS reaction: %w", err)
 		}
@@ -7273,7 +7286,7 @@ func (c *IMClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Matri
 
 	targetUUID, targetPart := extractTapbackTarget(string(msg.TargetMessage.ID))
 	// Rust-side retry handles SendTimedOut with stable UUID.
-	_, err := c.client.SendTapback(conv, targetUUID, targetPart, reaction, emoji, false, c.handle)
+	_, err := c.client.SendTapback(conv, targetUUID, targetPart, reaction, emoji, false, from)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send tapback: %w", err)
 	}
@@ -7293,7 +7306,7 @@ func (c *IMClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev2
 	}
 
 	// Not wired to the carrier-route check; see HandleMatrixReaction.
-	conv := c.portalToConversation(msg.Portal)
+	conv, from := c.portalSend(msg.Portal)
 	reaction, emoji := emojiToTapbackType(msg.TargetReaction.Emoji)
 
 	if conv.IsSms {
@@ -7309,7 +7322,7 @@ func (c *IMClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev2
 			}
 		}
 		// Rust-side retry handles SendTimedOut with stable UUID.
-		uuid, err := c.client.SendMessage(conv, reactionText, nil, c.handle, &targetGUID, nil, nil)
+		uuid, err := c.client.SendMessage(conv, reactionText, nil, from, &targetGUID, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -7319,7 +7332,7 @@ func (c *IMClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev2
 
 	targetUUID, targetPart := extractTapbackTarget(string(msg.TargetReaction.MessageID))
 	// Rust-side retry handles SendTimedOut with stable UUID.
-	_, err := c.client.SendTapback(conv, targetUUID, targetPart, reaction, emoji, true, c.handle)
+	_, err := c.client.SendTapback(conv, targetUUID, targetPart, reaction, emoji, true, from)
 	return err
 }
 

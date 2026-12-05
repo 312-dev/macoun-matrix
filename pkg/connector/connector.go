@@ -142,6 +142,8 @@ func (c *IMConnector) Start(ctx context.Context) error {
 	// instead of requiring a full re-login.
 	c.tryAutoRestore(ctx)
 
+	registerSendHandleAPI(c.Bridge)
+
 	return nil
 }
 

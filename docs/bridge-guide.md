@@ -67,7 +67,7 @@ There are two ways to log in:
 
 Either path follows the same prompts: Apple ID → password → 2FA (if needed) → handle selection. On macOS, if the Mac is signed into iCloud with the same Apple ID, login completes without 2FA. On Linux, you additionally paste the hardware key from [Step 1](setup.md#3-extract-the-hardware-key).
 
-If your Apple ID has multiple identities registered (e.g. a phone number and an email address), you'll be asked which one to use for outgoing messages. This is what recipients see your messages "from". To change it later, set `preferred_handle` in the config (see [Configuration](#configuration)) or log in again.
+If your Apple ID has multiple identities registered (e.g. a phone number and an email address), you'll be asked which one to use for outgoing messages. A DM replies from the address the other person last wrote to, and this one is used where that is unknown, and for SMS and groups (see [send-handle.md](send-handle.md)). To change it later, set `preferred_handle` in the config (see [Configuration](#configuration)) or log in again.
 
 ### SMS Forwarding
 
@@ -473,7 +473,7 @@ Most knobs live at the top level of the network connector config. Defaults shown
 | `backfill_source` | `cloudkit` | `cloudkit` (default) or `chatdb` (legacy macOS fallback only - macOS-only, requires Full Disk Access). For legacy Macs prefer running the bridge on Linux with CloudKit instead. Only relevant when `cloudkit_backfill` is true. |
 | `url_previews_in_backfill` | `true` | Fetch link previews (og:/twitter: tags + thumbnail) for URL-bearing messages during backfill. Each URL costs up to three HTTP round-trips inline with conversion - set `false` to skip previews during backfill only (live inbound messages and outbound edits still build them). |
 | `displayname_template` | *(see [example-config.yaml](../pkg/imconfig/example-config.yaml))* | Go template controlling how iMessage contacts appear in Matrix. Falls through `FirstName → LastName → Nickname → Phone → Email → ID`. Variables: `{{.FirstName}}`, `{{.LastName}}`, `{{.Nickname}}`, `{{.Phone}}`, `{{.Email}}`, `{{.ID}}`. |
-| `preferred_handle` | *(from login)* | Outgoing iMessage identity in URI form (`tel:+15551234567` or `mailto:user@example.com`). |
+| `preferred_handle` | *(from login)* | Default outgoing iMessage identity in URI form (`tel:+15551234567` or `mailto:user@example.com`). DMs reply from the address the other person wrote to; see [send-handle.md](send-handle.md). |
 | `read_receipts` | `true` | Send read receipts to iMessage contacts when you read their messages in Matrix. Set `false` to stop contacts from seeing when you've read their messages. Incoming read receipts from contacts are unaffected. |
 | `typing_notifications` | `true` | Send typing indicators to iMessage contacts while you compose a reply in Matrix. Set `false` to hide your typing. Incoming typing indicators are unaffected. |
 | `disable_facetime` | `false` | Don't post the incoming / missed FaceTime call notices. The bridge stays registered for FaceTime either way. |
