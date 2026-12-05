@@ -414,9 +414,9 @@ func registerSendHandleAPI(br *bridgev2.Bridge) {
 			errSendHandleNoRoom.Write(w)
 			return
 		}
-		login := user.GetCachedUserLogins()
+		logins := user.GetUserLogins()
 		var client *IMClient
-		for _, l := range login {
+		for _, l := range logins {
 			if l.ID == portal.Receiver {
 				client, _ = l.Client.(*IMClient)
 			}
