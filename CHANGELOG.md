@@ -28,6 +28,11 @@
   bridged contact becomes an iMessage mention. Not on SMS.
 * Fixed bold, italic, underline and strikethrough from Matrix being sent to
   iMessage as plain text.
+* Added a per-chat sending address. A DM replies from the address the other
+  person last wrote to, and to the address they wrote from, so their phone
+  keeps one thread. Groups and SMS keep `preferred_handle`. Exposed as a state
+  event, a provisioning endpoint and the `send-from` command; see
+  [docs/send-handle.md](docs/send-handle.md).
 * Fixed the first chat with a new contact sometimes having no room name, which
   made clients list its members, bridge bot included, like a group.
 * Fixed the bridge crashing when the Rust side logged a message with an empty
