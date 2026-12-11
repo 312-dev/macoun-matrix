@@ -1,0 +1,81 @@
+name: Mac framework check
+
+# Runs the relay's NAC (AAAbsintheContext) and anisette (AOSKit) paths once on
+# each hosted macOS image, and starts the relay to read /health. The runners
+# have no Apple ID signed in and nothing is registered with Apple. The log
+# carries return codes, error text and lengths only; nothing is uploaded.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/mac-user-build]
+    paths:
+      - .github/workflows/mac-frameworks.yml
+      - tools/user-build/framework-check.m
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-13, macos-15-intel, macos-14, macos-15, macos-26]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: tools/macoun-relay/go.mod
+          cache: false
+      - name: Host
+        run: |
+          sw_vers; uname -m; sysctl -n machdep.cpu.brand_string
+          echo "iCloud accounts signed in: $(defaults read MobileMeAccounts Accounts 2>/dev/null | grep -c AccountID || true)"
+      - name: Build the check and the relay
+        run: |
+          R=tools/macoun-relay
+          clang -fobjc-arc -DNAC_NO_MAIN -I$R/nac-validation/src -I$R/tools/nac-relay \
+            tools/user-build/framework-check.m $R/nac-validation/src/validation_data.m \
+            $R/tools/nac-relay/macoun_ext.m -framework Foundation -o /tmp/framework-check
+          (cd $R && go build -trimpath -o /tmp/nac-relay ./tools/nac-relay)
+          codesign -dv /tmp/framework-check 2>&1 | grep flags
+      - name: Framework check, ad-hoc CLI
+        run: /tmp/framework-check 2>&1
+      - name: Framework check, hardened runtime
+        run: |
+          cp /tmp/framework-check /tmp/framework-check-hr
+          codesign -f -s - -o runtime /tmp/framework-check-hr
+          /tmp/framework-check-hr 2>&1
+      - name: AOSKit from an Apple platform binary (osascript)
+        run: |
+          cat > /tmp/otp.js <<'EOF'
+          ObjC.import('Foundation');
+          $.NSBundle.bundleWithPath('/System/Library/PrivateFrameworks/AOSKit.framework').load;
+          var d = $.NSClassFromString('AOSUtilities').retrieveOTPHeadersForDSID('-2');
+          var out = [];
+          if (d.isNil()) { out.push('nil'); } else {
+            ObjC.deepUnwrap(d.allKeys).forEach(function (k) {
+              out.push(k + ' len=' + ObjC.unwrap(d.objectForKey(k)).length);
+            });
+          }
+          'otp keys: [' + out.join(', ') + ']';
+          EOF
+          osascript -l JavaScript /tmp/otp.js 2>&1
+      - name: Relay start and /health
+        run: |
+          mkdir -p /tmp/relayhome
+          HOME=/tmp/relayhome /tmp/nac-relay -addr 127.0.0.1 -port 15901 > /tmp/relay.log 2>&1 &
+          pid=$!
+          sleep 8
+          curl -sk --max-time 30 https://127.0.0.1:15901/health; echo
+          kill "$pid" || true
+          grep -v -e 'fingerprint' -e 'Relay info' -e 'Auth token' /tmp/relay.log
+      - name: System anisette errors in the last hour
+        run: |
+          log show --last 1h --style compact \
+            --predicate '(process == "adid" AND messageType == error) OR eventMessage CONTAINS "Failed to generate Anisette" OR eventMessage CONTAINS "CNE!"' \
+            2>/dev/null | cut -c1-220 | tail -25
