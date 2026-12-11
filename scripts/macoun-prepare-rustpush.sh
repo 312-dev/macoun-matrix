@@ -107,6 +107,18 @@ rp_patch "statuskit no-saved-channel panic" "$RP/src/statuskit.rs" \
 rp_patch "statuskit channel-not-found panic" "$RP/src/statuskit.rs" \
   's/let Some\(referenced_channel\) = state\.keys\.get_mut\(&base64_encode\(&channel\.id\)\) else \{ panic!\("Channel not found!"\) \};/let Some(referenced_channel) = state.keys.get_mut(&base64_encode(&channel.id)) else { warn!("StatusKit: presence msg arrived before keysharing for channel={} - dropping", encode_hex(&channel.id)); return Ok(None); };/' \
   'presence msg arrived before keysharing'
+# macoun: since about 2026-11-20 GSA answers 503 when X-Mme-Client-Info says
+# `macOS;`; `Mac OS X;` (what akd itself sends) still gets a normal reply.
+rp_patch "mac client-info says Mac OS X" "$RP/src/macos.rs" \
+  's/<\{\}> <macOS;\{\};\{\}> <\{\}>/<{}> <Mac OS X;{};{}> <{}>/' \
+  '<Mac OS X;\{\};\{\}>'
+# macoun: when Albert activation returns no <Protocol> (the "Failed to parse
+# Albert Cert" path), log the response body head so the exact refusal is
+# visible. Diagnostic only, env-gated, and only on the error path, so a
+# successful activation never logs the device certificate.
+rp_patch "albert no-Protocol body dump" "$RP/src/activation.rs" \
+  's/    let captures = protocol\.captures\(&request\)\.ok_or\(PushError::AlbertCertParseError\)\?;/    let captures = match protocol.captures(\&request) { Some(c) => c, None => { if std::env::var("MACOUN_LOG_ALBERT_BODY").is_ok() { log::warn!("Albert activation returned no <Protocol>; body head: {}", \&request[..request.len().min(1200)]); } return Err(PushError::AlbertCertParseError); } };/' \
+  'MACOUN_LOG_ALBERT_BODY'
 # macoun: reregister IDS 7 days before certificate expiry instead of 5 minutes,
 # cap the Identity retry backoff at 30 minutes instead of a day, and log
 # register failures at warn. Lets the bridge ride out a Mac relay outage.

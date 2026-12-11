@@ -5847,12 +5847,37 @@ impl LoginSession {
         };
 
         // Request both IDS (for messaging) and MobileMe (for contacts CardDAV URL)
-        let delegates = login_apple_delegates(
-            &*account,
-            None,
-            &*os_config,
-            &[LoginDelegate::IDS, LoginDelegate::MobileMe],
-        ).await.map_err(|e| WrappedError::GenericError { msg: format!("Failed to get delegates: {}", e) })?;
+        let wanted = [LoginDelegate::IDS, LoginDelegate::MobileMe];
+        let delegates = match login_apple_delegates(&*account, None, &*os_config, &wanted).await {
+            Ok(d) => d,
+            Err(rustpush::PushError::MobileMeError(code, desc))
+                if code.contains("TERMS_OF_SERVICE") && macoun_may_accept_terms(&self.username) =>
+            {
+                // An account that never signed in to iCloud on a device has not
+                // accepted the iCloud terms, and Apple refuses the delegates until
+                // it does. Accept them the way System Settings does (fetch the
+                // terms page, then ask again with termsAccepted=true), but only
+                // for Apple IDs listed in MACOUN_ACCEPT_ICLOUD_TERMS.
+                warn!("delegates refused with {} ({:?}); accepting the iCloud terms (MACOUN_ACCEPT_ICLOUD_TERMS)", code, desc);
+                let has_family_token = account.persisted.as_ref()
+                    .is_some_and(|p| p.tokens.contains_key("com.apple.gs.icloud.family.auth"));
+                let finish = if has_family_token {
+                    match rustpush::request_update_account(&*account, &*os_config).await {
+                        Ok((terms, finish)) => {
+                            info!("fetched the iCloud terms page ({} bytes)", terms.len());
+                            finish
+                        }
+                        Err(e) => return Err(WrappedError::GenericError { msg: format!("Failed to fetch the iCloud terms: {}", e) }),
+                    }
+                } else {
+                    warn!("no com.apple.gs.icloud.family.auth token; accepting the terms without fetching the page");
+                    rustpush::UpdateAccountFinish::MacOS
+                };
+                finish.accept_terms(&wanted, &*account, &*os_config).await
+                    .map_err(|e| WrappedError::GenericError { msg: format!("Failed to get delegates after accepting the iCloud terms: {}", e) })?
+            }
+            Err(e) => return Err(WrappedError::GenericError { msg: format!("Failed to get delegates: {}", e) }),
+        };
 
         let ids_delegate = delegates.ids.ok_or(WrappedError::GenericError { msg: "No IDS delegate in response".to_string() })?;
         let fresh_user = authenticate_apple(ids_delegate, &*os_config).await
@@ -13807,3 +13832,13 @@ async fn sync_messages_fallback(
 }
 
 uniffi::setup_scaffolding!();
+
+/// Whether the bridge may accept the iCloud terms of service for `username`
+/// when Apple refuses the login delegates until they are accepted.
+/// MACOUN_ACCEPT_ICLOUD_TERMS is a comma-separated list of Apple IDs (case
+/// ignored); unset or empty means never, so the login fails as before.
+fn macoun_may_accept_terms(username: &str) -> bool {
+    let Ok(list) = std::env::var("MACOUN_ACCEPT_ICLOUD_TERMS") else { return false };
+    let wanted = username.trim().to_lowercase();
+    list.split(',').any(|u| !u.trim().is_empty() && u.trim().to_lowercase() == wanted)
+}
