@@ -24,9 +24,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-13 and macos-14 are retired; macos-15-intel is the last Intel image.
-        # macos-27 is tried in case the image exists; an unknown label is cancelled.
-        runner: [macos-15-intel, macos-15, macos-26, macos-27]
+        # macos-13 and macos-14 are retired, and there is no macos-27 image yet.
+        runner: [macos-15-intel, macos-26-intel, macos-15, macos-26]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
