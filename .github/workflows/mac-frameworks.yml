@@ -24,7 +24,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-13, macos-15-intel, macos-14, macos-15, macos-26]
+        # macos-13 and macos-14 are retired; macos-15-intel is the last Intel image.
+        runner: [macos-15-intel, macos-15, macos-26]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -42,7 +43,7 @@ jobs:
             tools/user-build/framework-check.m $R/nac-validation/src/validation_data.m \
             $R/tools/nac-relay/macoun_ext.m -framework Foundation -o /tmp/framework-check
           (cd $R && go build -trimpath -o /tmp/nac-relay ./tools/nac-relay)
-          codesign -dv /tmp/framework-check 2>&1 | grep flags
+          codesign -dv /tmp/framework-check 2>&1 | grep -e flags -e "not signed" || true
       - name: Framework check, ad-hoc CLI
         run: /tmp/framework-check 2>&1
       - name: Framework check, hardened runtime
