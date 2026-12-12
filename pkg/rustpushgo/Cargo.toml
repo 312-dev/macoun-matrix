@@ -11,6 +11,14 @@ edition = "2021"
 crate-type = ["cdylib", "staticlib", "rlib"]
 name = "rustpushgo"
 
+# Diagnostic-only: reproduce an Albert deviceActivation request standalone (no
+# Apple ID login, anisette or NAC) to capture Albert's full response body. Needs
+# the same feature set the macOS host build uses, so it is skipped on the
+# default (cleanroom) build and in CI.
+[[example]]
+name = "albert_probe"
+required-features = ["hardware-key", "anisette-remote-v3"]
+
 [features]
 # Public/release default: source-portable clean-room registration crypto on
 # every supported OS, including Linux (the bridge's default deployment target).

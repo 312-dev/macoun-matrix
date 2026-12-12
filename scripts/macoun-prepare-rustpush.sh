@@ -114,11 +114,14 @@ rp_patch "mac client-info says Mac OS X" "$RP/src/macos.rs" \
   '<Mac OS X;\{\};\{\}>'
 # macoun: when Albert activation returns no <Protocol> (the "Failed to parse
 # Albert Cert" path), log the response body head so the exact refusal is
-# visible. Diagnostic only, env-gated, and only on the error path, so a
-# successful activation never logs the device certificate.
+# visible, and, when MACOUN_ALBERT_BODY_FILE is set, write the complete body to
+# that path (the body-head log truncates at 1200 chars and hides the
+# human-readable ErrorKey/MessageKey further down). Diagnostic only, env-gated,
+# and only on the error path, so a successful activation never logs or writes
+# the device certificate.
 rp_patch "albert no-Protocol body dump" "$RP/src/activation.rs" \
-  's/    let captures = protocol\.captures\(&request\)\.ok_or\(PushError::AlbertCertParseError\)\?;/    let captures = match protocol.captures(\&request) { Some(c) => c, None => { if std::env::var("MACOUN_LOG_ALBERT_BODY").is_ok() { log::warn!("Albert activation returned no <Protocol>; body head: {}", \&request[..request.len().min(1200)]); } return Err(PushError::AlbertCertParseError); } };/' \
-  'MACOUN_LOG_ALBERT_BODY'
+  's/    let captures = protocol\.captures\(&request\)\.ok_or\(PushError::AlbertCertParseError\)\?;/    let captures = match protocol.captures(\&request) { Some(c) => c, None => { if let Ok(p) = std::env::var("MACOUN_ALBERT_BODY_FILE") { let _ = std::fs::write(\&p, \&request); } if std::env::var("MACOUN_LOG_ALBERT_BODY").is_ok() { log::warn!("Albert activation returned no <Protocol>; body head: {}", \&request[..request.len().min(1200)]); } return Err(PushError::AlbertCertParseError); } };/' \
+  'MACOUN_ALBERT_BODY_FILE'
 # macoun: reregister IDS 7 days before certificate expiry instead of 5 minutes,
 # cap the Identity retry backoff at 30 minutes instead of a day, and log
 # register failures at warn. Lets the bridge ride out a Mac relay outage.
