@@ -54,6 +54,8 @@
   unsend on messages Apple refuses. The room features now declare bold,
   italic, underline, strikethrough and mentions, five edits within 15
   minutes, and unsend within 2 minutes.
+* Fixed a video, voice message or file sent from Matrix with a caption turning
+  into a still picture in Matrix clients once its caption was split off.
 
 # v0.1.0 (2026-11-26)
 
