@@ -51,3 +51,29 @@ func TestOutboundAwaitFixedImage(t *testing.T) {
 		t.Fatalf("a failed upload must yield nil, got %v", got)
 	}
 }
+
+func TestOutboundCaptionSplitKeepsMessageType(t *testing.T) {
+	for _, msgType := range []event.MessageType{event.MsgImage, event.MsgVideo, event.MsgAudio, event.MsgFile} {
+		t.Run(string(msgType), func(t *testing.T) {
+			info := &event.FileInfo{MimeType: "video/quicktime", Width: 1080, Height: 1920, Duration: 6966}
+			media := withoutCaption(&event.MessageEventContent{
+				MsgType:  msgType,
+				Body:     "a caption",
+				FileName: "VID_1.mov",
+				URL:      "mxc://example.org/original",
+				Info:     info,
+			})
+			media.SetEdit(id.EventID("$orig"))
+			nc := media.NewContent
+			if nc == nil || nc.MsgType != msgType || media.MsgType != msgType {
+				t.Fatalf("message type changed from %s: %+v", msgType, media)
+			}
+			if nc.Body != "VID_1.mov" || nc.FileName != "VID_1.mov" {
+				t.Fatalf("caption still in the attachment: %+v", nc)
+			}
+			if nc.URL != "mxc://example.org/original" || nc.Info != info {
+				t.Fatalf("media lost: %+v", nc)
+			}
+		})
+	}
+}

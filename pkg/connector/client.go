@@ -6773,6 +6773,20 @@ func systemEditContent(content *event.MessageEventContent) *event.Content {
 	}
 }
 
+// withoutCaption returns the attachment in content with its file name as the
+// body. It keeps the message type: a video, voice message or file edited to
+// m.image shows as a still picture in Matrix clients.
+func withoutCaption(content *event.MessageEventContent) *event.MessageEventContent {
+	return &event.MessageEventContent{
+		MsgType:  content.MsgType,
+		Body:     content.FileName,
+		FileName: content.FileName,
+		Info:     content.Info,
+		URL:      content.URL,
+		File:     content.File,
+	}
+}
+
 // awaitFixedImage waits a bounded time for an image fix upload started
 // before the send. A nil result (upload failed, or slower than the wait)
 // leaves the caller with the original media.
@@ -6926,7 +6940,7 @@ func (c *IMClient) handleMatrixFile(ctx context.Context, msg *bridgev2.MatrixMes
 			// Surface the caption as a standalone Matrix m.text event (via the
 			// user's double puppet) so the user's Matrix client treats it like
 			// any other text message — editable, reactable, etc. Also edit the
-			// original m.image to drop the caption body so the text doesn't
+			// original attachment to drop the caption body so the text doesn't
 			// appear twice in the room.
 			if dp := c.UserLogin.User.DoublePuppet(ctx); dp != nil {
 				textContent := &event.MessageEventContent{
@@ -6938,17 +6952,10 @@ func (c *IMClient) handleMatrixFile(ctx context.Context, msg *bridgev2.MatrixMes
 					zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to bridge caption as standalone Matrix text event")
 				} else if resp != nil {
 					textMXID = resp.EventID
-					// Edit the original m.image to drop the caption body so it
-					// doesn't render twice. When the image was converted for
+					// Edit the original event to drop the caption body so it
+					// doesn't render twice. When an image was converted for
 					// iMessage, this one edit also carries the converted image.
-					editContent := &event.MessageEventContent{
-						MsgType:  event.MsgImage,
-						Body:     msg.Content.FileName,
-						FileName: msg.Content.FileName,
-						Info:     msg.Content.Info,
-						URL:      msg.Content.URL,
-						File:     msg.Content.File,
-					}
+					editContent := withoutCaption(msg.Content)
 					if fixedImage != nil {
 						if fixed := awaitFixedImage(fixedImage); fixed != nil {
 							editContent = fixed
@@ -6957,7 +6964,7 @@ func (c *IMClient) handleMatrixFile(ctx context.Context, msg *bridgev2.MatrixMes
 					}
 					editContent.SetEdit(msg.Event.ID)
 					if _, err := dp.SendMessage(ctx, msg.Portal.MXID, event.EventMessage, systemEditContent(editContent), nil); err != nil {
-						zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to clear caption from original m.image event")
+						zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to clear caption from original attachment event")
 					}
 				}
 			}
